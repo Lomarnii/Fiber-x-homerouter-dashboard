@@ -465,6 +465,14 @@ body {
   width: 100%; background: none; border: 1px solid var(--panel-edge); border-radius: 11px;
   color: var(--ink-dim); cursor: pointer; padding: 12px; font: inherit; font-size: 14px;
 }
+.btn-ghost:disabled { cursor: not-allowed; opacity: 0.55; }
+.wifi-block { color: var(--weak); border-color: rgba(248, 113, 113, 0.35); }
+.wifi-unblock { color: var(--good); border-color: rgba(163, 230, 53, 0.3); }
+.wifi-blocklist { margin-top: 20px; }
+.wifi-block-rows { display: grid; gap: 10px; }
+.wifi-block-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px; }
+.wifi-block-row .btn-ghost { width: auto; flex: 0 0 auto; }
+.wifi-block-error { color: var(--weak); font-size: 12px; margin: 8px 2px; }
 
 /* ---------- brand watermark ---------- */
 .shell::before {

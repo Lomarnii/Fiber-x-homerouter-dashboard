@@ -1,6 +1,7 @@
 // Backend: runs the poller loop and serves the read API (REST + SSE).
 // Start with:  npm start
 import { createServer } from "node:http";
+import { networkInterfaces } from "node:os";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, normalize, extname } from "node:path";
@@ -8,8 +9,9 @@ import { pollOnce } from "./poller.mjs";
 import { saveSnapshot, pruneOldSamples } from "./db.mjs";
 import { store } from "./store/index.mjs";
 import { startSync, syncEnabled } from "./sync/supabase.mjs";
-import { routerConfigured, saveRouter } from "./config.mjs";
-import { RouterClient } from "./router/client.mjs";
+import { getRouter, routerConfigured, saveRouter } from "./config.mjs";
+import { getRouterCapabilities } from "./router/capabilities.mjs";
+import { createRouterClient } from "./router/factory.mjs";
 import {
   authEnabled, authConfig, verifyPassword, issueSession, sessionFromReq, sessionCookie, clearCookie,
 } from "./auth.mjs";
@@ -38,12 +40,17 @@ async function tick() {
     health.last_error = null;
     health.consecutive_failures = 0;
     const state = await store.getState();
-    if (state) { state.collector = collectorHealth(state); state.auth_enabled = authEnabled(); }
-    const payload = `data: ${JSON.stringify(state)}\n\n`;
-    for (const res of sseClients) res.write(payload);
+    if (state) {
+      state.collector = collectorHealth(state);
+      addStateMetadata(state);
+    }
+    if (state) {
+      const payload = `data: ${JSON.stringify(state)}\n\n`;
+      for (const res of sseClients) res.write(payload);
+    }
     process.stdout.write(
-      `\r[${new Date().toLocaleTimeString()}] ${state.totals.devices_online} online · ` +
-        `↓${(state.totals.down_kbps / 1000).toFixed(1)} ↑${(state.totals.up_kbps / 1000).toFixed(1)} Mbps   `,
+      `\r[${new Date().toLocaleTimeString()}] ${state?.totals.devices_online ?? data.devices.length} online · ` +
+        `↓${((state?.totals.down_kbps ?? 0) / 1000).toFixed(1)} ↑${((state?.totals.up_kbps ?? 0) / 1000).toFixed(1)} Mbps   `,
     );
   } catch (e) {
     health.consecutive_failures += 1;
@@ -66,6 +73,13 @@ function collectorHealth(state) {
   };
 }
 
+function addStateMetadata(state) {
+  if (!state) return state;
+  state.capabilities = getRouterCapabilities();
+  state.auth_enabled = authEnabled();
+  return state;
+}
+
 const json = (res, body, status = 200, headers = {}) => {
   res.writeHead(status, { "Content-Type": "application/json", ...headers });
   res.end(JSON.stringify(body));
@@ -84,6 +98,18 @@ function noteLoginFail(ip) {
   const e = loginFails.get(ip);
   if (!e || Date.now() - e.ts > FAIL_WINDOW_MS) loginFails.set(ip, { n: 1, ts: Date.now() });
   else e.n += 1;
+}
+
+function isDashboardHostDevice(device, req) {
+  const normalizeIp = (address) => String(address ?? "").replace(/^::ffff:/i, "");
+  const addresses = new Set(
+    Object.values(networkInterfaces())
+      .flat()
+      .filter((address) => address && !address.internal)
+      .map((address) => normalizeIp(address.address)),
+  );
+  addresses.add(normalizeIp(req.socket.remoteAddress));
+  return addresses.has(normalizeIp(device.ip));
 }
 
 // Static frontend (the exported Next site). Present only in single-process /
@@ -171,14 +197,19 @@ const server = createServer(async (req, res) => {
     try { body = JSON.parse((await readBody(req)) || "{}"); } catch {}
     const host = (body.host || "192.168.1.1").trim();
     const username = (body.username || "user").trim();
+    const type = (body.type || getRouter().type).trim().toLowerCase();
+    const port = Number(body.port || process.env.ROUTER_PORT || 80);
     const password = body.password;
     if (!password) return json(res, { ok: false, error: "Enter your router password." }, 400);
-    try {
-      await new RouterClient({ host, username, password }).login();
-    } catch {
-      return json(res, { ok: false, error: "Couldn't connect — check the password and that you're on the home WiFi." }, 400);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return json(res, { ok: false, error: "Router port must be between 1 and 65535." }, 400);
     }
-    saveRouter({ host, username, password });
+    try {
+      await createRouterClient({ host, username, password, type, port }).login();
+    } catch (e) {
+      return json(res, { ok: false, error: e.message }, 400);
+    }
+    saveRouter({ host, username, password, type, port });
     return json(res, { ok: true });
   }
 
@@ -192,8 +223,53 @@ const server = createServer(async (req, res) => {
       if (!routerConfigured()) return json(res, { needs_setup: true });
       const state = (await store.getState()) ?? {};
       state.collector = collectorHealth(state);
-      state.auth_enabled = authEnabled();
+      addStateMetadata(state);
       return json(res, state);
+    }
+
+    if (url.pathname === "/api/wifi-filter" && req.method === "GET") {
+      if (!routerConfigured()) return json(res, { error: "Router is not configured." }, 503);
+      if (getRouter().type !== "huawei") return json(res, { supported: false, rules: [] });
+      return json(res, await createRouterClient().getWifiFilterStatus());
+    }
+
+    if (url.pathname === "/api/device/block" && req.method === "POST") {
+      if (!routerConfigured()) return json(res, { error: "Router is not configured." }, 503);
+      if (getRouter().type !== "huawei") return json(res, { error: "Device blocking is not supported by this router." }, 501);
+      if (!req.headers["content-type"]?.startsWith("application/json")) {
+        return json(res, { error: "Expected a JSON request." }, 415);
+      }
+
+      let body;
+      try { body = JSON.parse((await readBody(req)) || "{}"); } catch {
+        return json(res, { error: "Invalid JSON request." }, 400);
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json(res, { error: "Invalid JSON request." }, 400);
+      }
+      const mac = String(body.mac ?? "").trim().toUpperCase();
+      if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac) || typeof body.blocked !== "boolean") {
+        return json(res, { error: "A valid device MAC and block state are required." }, 400);
+      }
+
+      let device = null;
+      if (body.blocked) {
+        const state = await store.getState();
+        device = state?.devices.find((item) => item.mac.toUpperCase() === mac) ?? null;
+        if (!device || device.conn_type !== "wifi") {
+          return json(res, { error: "Only a currently connected Wi-Fi device can be blocked." }, 404);
+        }
+        if (isDashboardHostDevice(device, req)) {
+          return json(res, { error: "The device hosting this dashboard cannot be blocked here." }, 409);
+        }
+      }
+
+      const result = await createRouterClient().setDeviceBlocked(
+        mac,
+        body.blocked,
+        device?.hostname || device?.name || mac,
+      );
+      return json(res, { ok: true, ...result });
     }
 
     if (url.pathname === "/api/history") {
@@ -226,7 +302,7 @@ const server = createServer(async (req, res) => {
     }
   } catch (e) {
     console.error("\nAPI error:", e.message);
-    return json(res, { error: e.message }, 500);
+    return json(res, { error: e.message }, e.statusCode ?? 500);
   }
 
   if (url.pathname === "/api/stream") {

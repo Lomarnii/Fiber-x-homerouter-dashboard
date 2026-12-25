@@ -1,7 +1,7 @@
 # MTN FibreX — Home Network Dashboard
 
 A premium, mobile-first dashboard & control panel for a home **MTN FibreX** fiber
-line, built on top of the **ZTE F670L** GPON router (which ships no usable app).
+line, supporting the **ZTE F670L** and **Huawei HG8145X7-10** GPON routers.
 Live throughput, per-device usage & signal, total data consumption (Today / Month /
 All-time), a fast.com-style speed test, router health — MTN-branded, dark theme.
 
@@ -29,6 +29,12 @@ It builds the dashboard the first time, starts it, and opens your browser to a
 **setup page** — type your router password (it's on the sticker under the router)
 and you're in. Keep that window open; the PC must be on the same WiFi as the router.
 
+The default router driver is the ZTE F670L. For the Huawei HG8145X7-10, see
+**[Huawei setup and limitations](docs/HUAWEI.md)** before starting the collector.
+Huawei firmware exposes network-wide traffic and connected-device identities,
+plus Wi-Fi signal and negotiated radio link rates. It does not expose per-device
+internet traffic or the detailed health readings available on the ZTE.
+
 **Or from a terminal:**
 ```bash
 cd web && npm install && npm run build:static && cd ..
@@ -53,11 +59,11 @@ npm run set-password -- 'your-password'   # prints AUTH_* + SESSION_SECRET lines
 
 ## Architecture
 ```
-ZTE F670L ─▶ poller ─▶ SQLite (node:sqlite) ─▶ JSON API ─▶ Next.js PWA
+ZTE F670L / Huawei HG8145X7-10 ─▶ poller ─▶ SQLite (node:sqlite) ─▶ JSON API ─▶ Next.js PWA
                           └▶ (optional) Supabase mirror ─▶ hosted dashboard
 ```
-- **Backend** (`src/`) — dependency-free Node (built-ins only): logs into the F670L,
-  polls every ~15s, stores history in SQLite, serves a JSON API, and can serve the
+- **Backend** (`src/`) — dependency-free Node (built-ins only): logs into a supported
+  router, polls every ~15s, stores history in SQLite, serves a JSON API, and can serve the
   built UI (one process). A `store` seam selects local SQLite or the cloud mirror.
 - **Frontend** (`web/`) — Next.js 16 + React 19 PWA. One codebase: talks to the local
   `/api/*` or, in the hosted build, reads Supabase directly with Row-Level Security.
@@ -68,6 +74,9 @@ ZTE F670L ─▶ poller ─▶ SQLite (node:sqlite) ─▶ JSON API ─▶ Next.
 
 ## Security notes
 - The local API is **open on the LAN** until you enable the login above.
+- Huawei ONTs commonly use a self-signed HTTPS certificate. Prefer configuring
+  `ROUTER_TLS_CA_FILE`; `ROUTER_TLS_INSECURE=1` disables certificate verification
+  and should only be used on a trusted LAN.
 - Secrets live only in `.env` (git-ignored). Never commit the router password or the
   Supabase `service_role` key; the hosted browser uses only the public `anon` key,
   protected by Row-Level Security.

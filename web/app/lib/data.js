@@ -20,6 +20,22 @@ const local = {
   getHistory: (min) => fetch(`/api/history?minutes=${min}`).then((r) => (r.ok ? r.json() : [])),
   getDeviceHistory: (mac, min) =>
     fetch(`/api/device-history?mac=${encodeURIComponent(mac)}&minutes=${min}`).then((r) => (r.ok ? r.json() : [])),
+  async getWifiFilter() {
+    const r = await fetch("/api/wifi-filter");
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || "Could not read the router's Wi-Fi filter.");
+    return data;
+  },
+  async setDeviceBlocked(mac, blocked) {
+    const r = await fetch("/api/device/block", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mac, blocked }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || "Could not update the router's Wi-Fi block list.");
+    return data;
+  },
   getUsageFor: (period) => fetch(`/api/usage?period=${encodeURIComponent(period)}`).then((r) => (r.ok ? r.json() : null)),
   getUsageSeries: (days) => fetch(`/api/usage/series?days=${days}`).then((r) => (r.ok ? r.json() : [])),
   renameDevice: (mac, name) =>
@@ -67,6 +83,8 @@ const cloud = {
     return data || [];
   },
   getDeviceHistory: async () => [], // per-device samples aren't mirrored
+  getWifiFilter: async () => ({ supported: false, rules: [] }),
+  setDeviceBlocked: async () => { throw new Error("Device blocking is only available on the local dashboard."); },
   async getUsageFor(period) {
     let q = supabase.from("usage_daily").select("day,scope,kind,down_bytes,up_bytes");
     if (period !== "all") q = /^\d{4}-\d{2}$/.test(period) ? q.like("day", period + "%") : q.eq("day", period);

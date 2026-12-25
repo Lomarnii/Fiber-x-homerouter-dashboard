@@ -1,15 +1,18 @@
 // Polls the router on an interval and stores snapshots for history.
-import { RouterClient } from "./router/client.mjs";
+import { getRouter } from "./config.mjs";
+import { createRouterClient } from "./router/factory.mjs";
 import {
   TARGETS, normalizeSystem, normalizeWan, normalizePorts, normalizeDevices, normalizeBootUsage,
 } from "./pages.mjs";
 import { saveSnapshot } from "./db.mjs";
 
 const INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS ?? 20000);
-const client = new RouterClient();
+const router = getRouter();
+const client = createRouterClient();
 
 /** Fetch every target page once and return normalized domain data. */
 export async function pollOnce() {
+  if (router.type === "huawei") return client.poll();
   const sys = await client.fetchData(TARGETS.system.tags[0], TARGETS.system.menuId);
   const wanRaw = await client.fetchData(TARGETS.wan.tags[0], TARGETS.wan.menuId);
 
@@ -39,8 +42,8 @@ async function tick() {
     const sys = data.system;
     console.log(
       `[${new Date(data.ts).toLocaleTimeString()}] ` +
-        `${data.devices.length} devices online | WAN ${data.wan.connected ? "up" : "down"} ${data.wan.ip ?? ""} | ` +
-        `CPU ${sys.cpu_pct}% MEM ${sys.mem_pct}% | optical ${sys.optical_temp_c}°C`,
+        `${data.devices.length} devices online | WAN ${data.wan.connected == null ? "unknown" : data.wan.connected ? "up" : "down"} ${data.wan.ip ?? ""} | ` +
+        `CPU ${sys.cpu_pct ?? "—"}% MEM ${sys.mem_pct ?? "—"}% | optical ${sys.optical_temp_c ?? "—"}°C`,
     );
   } catch (e) {
     console.error("poll error:", e.message);

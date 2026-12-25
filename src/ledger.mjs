@@ -86,7 +86,8 @@ export function accumulate(db, { ts, devices = [], ports = [] }) {
     if (d.conn_type === "wifi" && d.mac) step(db, ts, d.mac, "wifi", d.rx_bytes, d.tx_bytes);
   }
   for (const p of ports) {
-    if (p.port) step(db, ts, p.port, "port", p.out_bytes, p.in_bytes);
+    if (p.kind === "wan") step(db, ts, "__wan__", "wan", p.out_bytes, p.in_bytes);
+    else if (p.port) step(db, ts, p.port, "port", p.out_bytes, p.in_bytes);
   }
 }
 

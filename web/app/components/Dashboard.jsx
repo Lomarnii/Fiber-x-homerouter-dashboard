@@ -144,10 +144,11 @@ export default function Dashboard() {
         {tab === "home" && (
           <HomeView
             state={state} consumption={consumption} history={history} privacy={privacy}
+            capabilities={state.capabilities ?? {}}
             rangeMin={rangeMin} setRangeMin={setRangeMin} setTab={setTab} onSelect={setSelected}
           />
         )}
-        {tab === "devices" && <DevicesView state={state} onSelect={setSelected} privacy={privacy} />}
+        {tab === "devices" && <DevicesView state={state} onSelect={setSelected} privacy={privacy} refreshKey={refreshKey} />}
         {tab === "usage" && <UsageView consumption={consumption} state={state} privacy={privacy} />}
         {tab === "health" && <HealthView state={state} />}
       </main>
@@ -157,9 +158,11 @@ export default function Dashboard() {
       {selected && (
         <DeviceDetail
           device={selected}
+          capabilities={state.capabilities ?? {}}
           privacy={privacy}
           onClose={() => setSelected(null)}
           onRenamed={() => setRefreshKey((k) => k + 1)}
+          onBlockChanged={() => setRefreshKey((k) => k + 1)}
         />
       )}
     </>
@@ -169,7 +172,7 @@ export default function Dashboard() {
 /* ---------------- Home ---------------- */
 const WIN_LABELS = { today: "Today", month: "Month", all: "All-time" };
 
-function HomeView({ state, consumption, history, rangeMin, setRangeMin, setTab, onSelect, privacy }) {
+function HomeView({ state, consumption, history, rangeMin, setRangeMin, setTab, onSelect, privacy, capabilities }) {
   const { system, wan, totals, devices } = state;
   const [win, setWin] = useState("today");
   const [maskIp, setMaskIp] = useState(false);
@@ -239,7 +242,7 @@ function HomeView({ state, consumption, history, rangeMin, setRangeMin, setTab, 
         </div>
 
         <div className="panel statlist reveal" style={{ animationDelay: "120ms" }}>
-          <Row k="Internet" v={wan.connected ? "Connected" : "Down"} accent={wan.connected} />
+          <Row k="Internet" v={wan.connected == null ? "Unavailable" : wan.connected ? "Connected" : "Down"} accent={wan.connected} />
           <div className="statrow">
             <span className="k">Public IP</span>
             <span className="v mono ip-cell">
@@ -251,7 +254,7 @@ function HomeView({ state, consumption, history, rangeMin, setRangeMin, setTab, 
           </div>
           <Row k="Uptime" v={fmtDur(wan.online_s ?? system.uptime_s)} />
           <Row k="Devices online" v={`${totals.devices_online}`} />
-          <Row k="Used today" v={<span className="mono"><span className="down-c">↓{fmtBytes(totals.used_today_down_bytes)}</span> <span className="up-c">↑{fmtBytes(totals.used_today_up_bytes)}</span></span>} />
+          <Row k={capabilities.per_device_usage === false ? "Network used today" : "Used today"} v={<span className="mono"><span className="down-c">↓{fmtBytes(totals.used_today_down_bytes)}</span> <span className="up-c">↑{fmtBytes(totals.used_today_up_bytes)}</span></span>} />
           <Row
             k="Latency"
             v={
@@ -260,7 +263,9 @@ function HomeView({ state, consumption, history, rangeMin, setRangeMin, setTab, 
                 : <span style={{ color: "var(--ink-faint)" }}>run speed test</span>
             }
           />
-          <Row k="Optical / CPU" v={<span className="mono">{system.optical_temp_c ?? "—"}°C · {system.cpu_pct}%</span>} />
+          {capabilities.system_health === false
+            ? <Row k="Router health" v="Not exposed by this firmware" />
+            : <Row k="Optical / CPU" v={<span className="mono">{system.optical_temp_c ?? "—"}°C · {system.cpu_pct}%</span>} />}
         </div>
       </section>
 
@@ -285,9 +290,14 @@ function HomeView({ state, consumption, history, rangeMin, setRangeMin, setTab, 
             <span className="dr-name">{maskName(d.name, privacy)}</span>
             <span className="dr-type">{d.conn_type === "wifi" ? "Wi-Fi" : "LAN"}</span>
             {d.conn_type === "wifi" && <Band ghz={d.band_ghz} />}
-            <span className="dr-speed mono"><span className="down-c">↓{fmtSpeed(d.down_kbps)}</span> <span className="up-c">↑{fmtSpeed(d.up_kbps)}</span></span>
+            {capabilities.per_device_throughput !== false && (
+              <span className="dr-speed mono"><span className="down-c">↓{fmtSpeed(d.down_kbps)}</span> <span className="up-c">↑{fmtSpeed(d.up_kbps)}</span></span>
+            )}
           </button>
         ))}
+        {capabilities.per_device_throughput === false && (
+          <div className="meta" style={{ padding: "12px 16px" }}>This router reports network-wide speed, not per-device traffic.</div>
+        )}
       </div>
     </>
   );
@@ -309,18 +319,23 @@ function EyeOff() {
 }
 
 /* ---------------- Devices ---------------- */
-function DevicesView({ state, onSelect, privacy }) {
+function DevicesView({ state, onSelect, privacy, refreshKey }) {
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState("traffic");
+  const capabilities = state.capabilities ?? {};
+  const perDeviceTraffic = capabilities.per_device_throughput !== false;
+  const perDeviceUsage = capabilities.per_device_usage !== false;
 
   const list = state.devices
     .filter((d) => filter === "all" || d.conn_type === filter)
     .sort((a, b) =>
       sort === "name"
         ? a.name.localeCompare(b.name)
-        : sort === "usage"
+        : perDeviceUsage && sort === "usage"
           ? b.used_down_bytes + b.used_up_bytes - (a.used_down_bytes + a.used_up_bytes)
-          : b.down_kbps + b.up_kbps - (a.down_kbps + a.up_kbps),
+            : perDeviceTraffic
+              ? b.down_kbps + b.up_kbps - (a.down_kbps + a.up_kbps)
+              : a.name.localeCompare(b.name),
     );
 
   const counts = {
@@ -341,21 +356,22 @@ function DevicesView({ state, onSelect, privacy }) {
             </button>
           ))}
         </div>
-        <select className="sortsel" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort devices">
-          <option value="traffic">Live speed</option>
-          <option value="usage">Data used</option>
+        <select className="sortsel" value={perDeviceTraffic || perDeviceUsage ? sort : "name"} onChange={(e) => setSort(e.target.value)} aria-label="Sort devices">
+          {perDeviceTraffic && <option value="traffic">Live speed</option>}
+          {perDeviceUsage && <option value="usage">Data used</option>}
           <option value="name">Name</option>
         </select>
       </div>
 
       {list.length === 0 && <div className="empty">no {filter === "all" ? "" : filter === "wifi" ? "Wi-Fi " : "wired "}devices</div>}
+      {!perDeviceTraffic && <div className="meta" style={{ margin: "8px 4px" }}>Per-device internet speed and usage aren’t available. Wi-Fi signal and negotiated link rates are shown where the router reports them.</div>}
       <div className="devices">
         {list.map((d, i) => (
           <button className="panel dev reveal" key={d.mac} style={{ animationDelay: `${i * 45}ms` }} onClick={() => onSelect(d)}>
             <div className="head">
               <div>
                 <div className="name">{maskName(d.name, privacy)}</div>
-                <div className="sub">{d.conn_type === "wifi" ? d.ssid : "Wired"} · <span className="ip">{d.ip ?? "—"}</span></div>
+                <div className="sub">{d.conn_type === "wifi" ? d.ssid ?? "Wi-Fi" : "Wired"} · <span className="ip">{d.ip ?? "—"}</span></div>
               </div>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                 <span className={`badge ${d.conn_type}`}>{d.conn_type === "wifi" ? "Wi-Fi" : "LAN"}</span>
@@ -363,20 +379,91 @@ function DevicesView({ state, onSelect, privacy }) {
               </span>
             </div>
             <div className="head" style={{ alignItems: "center" }}>
-              <div className="speeds">
+              {perDeviceTraffic && <div className="speeds">
                 <div className="s"><b className="down-c mono">{fmtSpeed(d.down_kbps)}</b><small>↓ down</small></div>
                 <div className="s"><b className="up-c mono">{fmtSpeed(d.up_kbps)}</b><small>↑ up</small></div>
-              </div>
-              {d.conn_type === "wifi" && <Signal rssi={d.rssi} quality={d.signal} />}
+              </div>}
+              {capabilities.device_signal !== false && d.conn_type === "wifi" && <Signal rssi={d.rssi} quality={d.signal} />}
             </div>
-            <div className="usedbar">
+            {capabilities.device_link_rate && d.conn_type === "wifi" && (d.rx_rate != null || d.tx_rate != null) && (
+              <div className="meta" style={{ marginTop: 8 }}>
+                Wi-Fi PHY link · ↓{fmtLinkRate(d.tx_rate)} / ↑{fmtLinkRate(d.rx_rate)} Mbps
+              </div>
+            )}
+            {perDeviceUsage && <div className="usedbar">
               <span className="lbl">used today</span>
               <span className="val mono"><span className="down-c">↓{fmtBytes(d.used_down_bytes)}</span> <span className="up-c">↑{fmtBytes(d.used_up_bytes)}</span></span>
-            </div>
+            </div>}
           </button>
         ))}
       </div>
+      {capabilities.device_blocking && <WifiBlockedDevices privacy={privacy} refreshKey={refreshKey} />}
     </>
+  );
+}
+
+function WifiBlockedDevices({ privacy, refreshKey }) {
+  const [filter, setFilter] = useState(null);
+  const [error, setError] = useState("");
+  const [pendingMac, setPendingMac] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    api.getWifiFilter()
+      .then((status) => { if (active) { setFilter(status); setError(""); } })
+      .catch((failure) => { if (active) setError(failure.message); });
+    return () => { active = false; };
+  }, [refreshKey]);
+
+  const unblock = async (rule) => {
+    const label = privacy ? "this device" : (rule.device_name || rule.mac);
+    if (!window.confirm(`Allow ${label} to reconnect by removing its Wi-Fi block?`)) return;
+    setPendingMac(rule.mac);
+    setError("");
+    try {
+      await api.setDeviceBlocked(rule.mac, false);
+      setFilter(await api.getWifiFilter());
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setPendingMac("");
+    }
+  };
+
+  if (!filter && !error) return <p className="meta">Loading router Wi-Fi filter…</p>;
+
+  return (
+    <section className="wifi-blocklist">
+      <div className="sheet-section">Wi-Fi block rules</div>
+      {filter?.enabled === false && filter.rules?.length === 0 && (
+        <p className="meta">Wi-Fi filtering is off. Blocking the first device will enable blacklist mode after the router settings are checked.</p>
+      )}
+      {filter?.enabled === false && filter.rules?.length > 0 && (
+        <p className="meta">Wi-Fi filtering is off, so these saved rules are not currently blocking connections.</p>
+      )}
+      {filter?.rules?.length > 0 && (
+        <div className="wifi-block-rows">
+          {filter.rules.map((rule) => (
+            <div className="panel wifi-block-row" key={rule.mac}>
+              <div>
+                <div className="name">{maskName(rule.device_name || rule.mac, privacy)}</div>
+                <div className="sub mono">{privacy ? "•••" : rule.mac} · {rule.ssid_count} Wi-Fi {rule.ssid_count === 1 ? "profile" : "profiles"}</div>
+              </div>
+              <button
+                className="btn-ghost wifi-unblock"
+                onClick={() => unblock(rule)}
+                disabled={pendingMac === rule.mac || !filter.can_manage}
+              >
+                {pendingMac === rule.mac ? "Updating…" : "Unblock"}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {filter?.can_manage && filter.rules?.length === 0 && <p className="meta">No blocked Wi-Fi devices.</p>}
+      {filter && !filter.can_manage && <p className="meta">The router has a non-blacklist Wi-Fi policy. Manage its filter rules in the router interface.</p>}
+      {error && <p className="wifi-block-error" role="alert">{error}</p>}
+    </section>
   );
 }
 
@@ -397,7 +484,7 @@ const chipStyle = (on) => ({
   color: on ? "#1a1600" : "#968f7e", fontWeight: on ? 700 : 500,
 });
 
-function UsageView({ consumption, privacy }) {
+function UsageView({ consumption, state, privacy }) {
   // `sel` is either a preset key (today/yesterday/month/all) or a 'YYYY-MM-DD' day.
   const [sel, setSel] = useState("today");
   const [bd, setBd] = useState(null);
@@ -421,6 +508,7 @@ function UsageView({ consumption, privacy }) {
   const boot = consumption?.since_boot;
   const total = bd?.total_bytes ?? 0;
   const devs = bd?.devices ?? [];
+  const perDeviceUsage = state.capabilities?.per_device_usage !== false;
   const maxDay = Math.max(1, ...series.map((s) => s.total_bytes));
   const label = isDay(sel) ? dayLabel(sel) : PERIODS.find((p) => p[0] === sel)[1];
 
@@ -450,10 +538,11 @@ function UsageView({ consumption, privacy }) {
             <span className="down-c mono">↓ {fmtBytes(bd?.down_bytes ?? 0)} down</span>
             <span className="up-c mono">↑ {fmtBytes(bd?.up_bytes ?? 0)} up</span>
           </div>
-          <div className="consume-subhead">By device · {label.toLowerCase()}</div>
+          <div className="consume-subhead">{perDeviceUsage ? `By device · ${label.toLowerCase()}` : "Device breakdown"}</div>
           <div className="consume-devs">
-            {bd && devs.length === 0 && <div className="cd-row"><span className="cd-name" style={{ color: "#5b564a" }}>No usage recorded for this period</span></div>}
-            {devs.map((d) => (
+            {!perDeviceUsage && <div className="cd-row"><span className="cd-name" style={{ color: "#5b564a" }}>This router reports aggregate network usage only; per-device usage is unavailable.</span></div>}
+            {perDeviceUsage && bd && devs.length === 0 && <div className="cd-row"><span className="cd-name" style={{ color: "#5b564a" }}>No usage recorded for this period</span></div>}
+            {perDeviceUsage && devs.map((d) => (
               <div className="cd-row" key={d.name}>
                 <span className="cd-name">{maskName(d.name, privacy)}</span>
                 <span className="cd-bar"><i style={{ width: `${Math.round((d.total_bytes / (total || 1)) * 100)}%` }} /></span>
@@ -507,20 +596,31 @@ function WinStat({ label, v }) {
 /* ---------------- Health ---------------- */
 function HealthView({ state }) {
   const { system, wan } = state;
+  const capabilities = state.capabilities ?? {};
   const tempCls = system.optical_temp_c == null ? "" : system.optical_temp_c > 60 ? "weak-c" : "down-c";
   return (
     <>
       <div className="sec-head"><h2>Fiber & Device Health</h2></div>
       <div className="panel statlist">
-        <Row k="Internet" v={wan.connected ? "Connected" : "Down"} accent={wan.connected} />
-        <Row k="Public IP" v={<span className="mono">{wan.ip ?? "—"}</span>} />
-        <Row k="WAN online" v={fmtDur(wan.online_s)} />
-        <Row k="Router uptime" v={fmtDur(system.uptime_s)} />
-        <Row k="Optical module temp" v={<span className={`mono ${tempCls}`}>{system.optical_temp_c ?? "—"} °C</span>} />
-        <Row k="Optical Rx / Tx" v={<span className="mono">{system.optical_rx_dbm ?? "—"} / {system.optical_tx_dbm ?? "—"} dBm</span>} />
-        <Row k="CPU usage" v={<span className="mono">{system.cpu_pct}%</span>} />
-        <Row k="Memory usage" v={<span className="mono">{system.mem_pct}%</span>} />
-        <Row k="Flash usage" v={<span className="mono">{system.flash_pct}%</span>} />
+        <Row k="Router model" v={capabilities.model ?? "—"} />
+        {capabilities.wan_status !== false && (
+          <>
+            <Row k="Internet" v={wan.connected == null ? "Unavailable" : wan.connected ? "Connected" : "Down"} accent={wan.connected} />
+            <Row k="Public IP" v={<span className="mono">{wan.ip ?? "—"}</span>} />
+            <Row k="WAN online" v={fmtDur(wan.online_s)} />
+          </>
+        )}
+        {capabilities.wan_status === false && <Row k="WAN status" v="Not exposed by this firmware" />}
+        {capabilities.system_health === false
+          ? <Row k="Detailed health" v="Not exposed by this firmware" />
+          : <>
+            <Row k="Router uptime" v={fmtDur(system.uptime_s)} />
+            <Row k="Optical module temp" v={<span className={`mono ${tempCls}`}>{system.optical_temp_c ?? "—"} °C</span>} />
+            <Row k="Optical Rx / Tx" v={<span className="mono">{system.optical_rx_dbm ?? "—"} / {system.optical_tx_dbm ?? "—"} dBm</span>} />
+            <Row k="CPU usage" v={<span className="mono">{system.cpu_pct}%</span>} />
+            <Row k="Memory usage" v={<span className="mono">{system.mem_pct}%</span>} />
+            <Row k="Flash usage" v={<span className="mono">{system.flash_pct}%</span>} />
+          </>}
       </div>
     </>
   );
@@ -570,6 +670,9 @@ function fmtSpeed(kbps) {
   if (!kbps) return "0 kbps";
   if (kbps >= 1000) return `${(kbps / 1000).toFixed(kbps >= 10000 ? 0 : 1)} Mbps`;
   return `${kbps} kbps`;
+}
+function fmtLinkRate(mbps) {
+  return mbps == null ? "—" : Number(mbps).toLocaleString();
 }
 function fmtBytes(b) {
   if (!b) return "0 MB";

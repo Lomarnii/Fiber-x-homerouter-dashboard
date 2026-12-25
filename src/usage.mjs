@@ -23,12 +23,14 @@ export function aggregateConsumption(rows, devices, { today, month }) {
   const win = { today: z(), month: z(), all: z() };
   const byScope = {};
   const unatt = z();
+  const network = z();
 
   for (const r of rows) {
     if (r.scope === "__unattributed__") { add(unatt, r); continue; }
     add(win.all, r);
     if (r.day === today) add(win.today, r);
     if (r.day.slice(0, 7) === month) add(win.month, r);
+    if (r.kind === "wan") { add(network, r); continue; }
     const e = (byScope[r.scope] ??= { down: 0, up: 0, kind: r.kind });
     e.down += r.down_bytes; e.up += r.up_bytes;
   }
@@ -54,6 +56,7 @@ export function aggregateConsumption(rows, devices, { today, month }) {
     down_bytes: win.all.down,
     up_bytes: win.all.up,
     unattributed: fin(unatt),
+    network: fin(network),
     windows: { today: fin(win.today), month: fin(win.month), all: fin(win.all) },
     devices: deviceList,
   };

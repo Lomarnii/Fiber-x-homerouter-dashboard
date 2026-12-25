@@ -130,7 +130,7 @@ export function saveSnapshot({ ts, system, wan, devices, ports, bootUsage = {} }
       ts,
       system.cpu_pct, system.mem_pct, system.flash_pct, system.uptime_s,
       system.optical_temp_c, system.optical_rx_dbm, system.optical_tx_dbm,
-      wan.connected ? 1 : 0, wan.ip, wan.online_s,
+      wan.connected == null ? null : wan.connected ? 1 : 0, wan.ip, wan.online_s,
       devices.length,
       bootUsage.down ?? null, bootUsage.up ?? null,
       bootUsage.wired_down ?? null, bootUsage.wired_up ?? null,

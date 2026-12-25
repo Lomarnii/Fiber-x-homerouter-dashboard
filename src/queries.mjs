@@ -2,6 +2,7 @@
 // cumulative usage (Today/Month/All-time, per-device) comes from the unified ledger.
 import { db } from "./db.mjs";
 import { dayKey } from "./ledger.mjs";
+import { getRouterCapabilities } from "./router/capabilities.mjs";
 import { aggregateConsumption, lanToIf } from "./usage.mjs";
 
 const twoLatestTs = () =>
@@ -16,6 +17,8 @@ const bandGhz = (ssid, width) => {
   const t = (ssid || "").trim();
   if (/5\s*g?$/i.test(t)) return "5";
   if (/2(\.4)?\s*g?$/i.test(t)) return "2.4";
+  if (/^5(?:\s*ghz)?$/i.test(width ?? "")) return "5";
+  if (/^2\.4(?:\s*ghz)?$/i.test(width ?? "")) return "2.4";
   const w = parseInt(width, 10);
   if (w >= 40) return "5";
   if (w > 0) return "2.4";
@@ -86,6 +89,8 @@ export function getState() {
       rssi: s.rssi,
       snr: s.snr,
       signal: signalLabel(s.rssi),
+      rx_rate: s.rx_rate,
+      tx_rate: s.tx_rate,
       down_kbps: down,
       up_kbps: up,
       used_down_bytes: u?.down ?? 0,
@@ -115,6 +120,7 @@ export function getState() {
   return {
     ts: ts2,
     network,
+    capabilities: getRouterCapabilities(),
     system: {
       uptime_s: snap.uptime_s,
       cpu_pct: snap.cpu_pct,
@@ -124,13 +130,13 @@ export function getState() {
       optical_rx_dbm: snap.optical_rx_dbm,
       optical_tx_dbm: snap.optical_tx_dbm,
     },
-    wan: { connected: !!snap.wan_connected, ip: snap.wan_ip, online_s: snap.wan_online_s },
+    wan: { connected: snap.wan_connected == null ? null : !!snap.wan_connected, ip: snap.wan_ip, online_s: snap.wan_online_s },
     totals: {
       down_kbps: totalDown,
       up_kbps: totalUp,
       devices_online: devices.length,
-      used_today_down_bytes: devices.reduce((a, d) => a + d.used_down_bytes, 0),
-      used_today_up_bytes: devices.reduce((a, d) => a + d.used_up_bytes, 0),
+      used_today_down_bytes: usage.__wan__?.down ?? devices.reduce((a, d) => a + d.used_down_bytes, 0),
+      used_today_up_bytes: usage.__wan__?.up ?? devices.reduce((a, d) => a + d.used_up_bytes, 0),
     },
     devices: devices.sort((a, b) => b.down_kbps + b.up_kbps - (a.down_kbps + a.up_kbps)),
   };
